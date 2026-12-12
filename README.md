@@ -21,7 +21,7 @@ python bot.py --check example-quiz.json
 python -m unittest discover -s tests
 ```
 
-No token or network access is needed for these checks. `--check` validates structure and local limits; Telegram validates MarkdownV2 and rendered Description/Explanation limits when a quiz is sent.
+No token or network access is needed for these checks. `--check` validates structure, local limits, and basic photo integrity. Telegram checks image decoding, MarkdownV2, and rendered Description/Explanation limits when a quiz is sent.
 
 To run a bot:
 
@@ -60,6 +60,8 @@ For continuous operation, token provisioning, updates, and rollback on Debian/sy
 
 Description and Explanation always use Telegram MarkdownV2. Question and Options are plain text. Escape the punctuation in your MarkdownV2 source; the bot escapes substituted URLs. There is no HTML or JSON formatting-mode selector, custom MarkdownV2 parser, or automatic plain-text fallback. Telegram validates the syntax and rendered limits.
 
+To show a PNG or JPEG before voting, include [`description_photo`](FORMAT.md#description-photo) with a filename and Base64 data. This keeps the quiz in one portable JSON file and needs no image hosting. The bot sends one native poll with the photo in `sendPoll.media`, with or without description text. Existing version 1 files work unchanged. The photo can accompany a Telegraph article and a separate text attachment in the explanation.
+
 Add `telegraph: {"title": "...", "text": "..."}` to publish one article automatically. Place `{{telegraph.url}}` in Question, Description, Explanation, or an option. Description and Explanation also support a named link such as `[Read more]({{telegraph.url}})`. Every occurrence uses the same article URL. `telegraph.text` uses a supported subset of ordinary Markdown, distinct from MarkdownV2.
 
 Telegraph was selected for longer explanations because readers can follow a link and select or copy the text; an image would not meet that requirement. Pages are public to anyone with their URL. The account token must be provisioned before using this feature; the running bot does not create accounts. The default token filename is `telegraph-token.txt` beside `BOT_TOKEN_FILE`, or in `STATE_DIR` when `BOT_TOKEN` is used. `TELEGRAPH_TOKEN_FILE` overrides this path for direct execution.
@@ -79,7 +81,7 @@ An optional `explanation_document` attaches text directly to the explanation. Su
 
 The Linux installer uses the narrower configuration in [deploy/bot.env.example](deploy/bot.env.example). Keep credentials, populated environment files, private connection details, logs, and runtime state out of Git and release archives. Public deployment examples contain generic values. Repository access does not grant access to a running server.
 
-`/start` and `/help` show usage instructions. `/whoami` returns the sender's own numeric Telegram ID. Only the configured owner's private `.json` uploads are processed, with a maximum file size of 256 KiB. Quiz input cannot override access control or redirect output to another destination.
+`/start` and `/help` show usage instructions. `/whoami` returns the sender's own numeric Telegram ID. Only the configured owner's private `.json` uploads are processed. The limit is 256 KiB plus the Base64 characters for one optional photo of up to 10,000,000 bytes. Quiz input cannot override access control or redirect output to another destination.
 
 ## State and failure handling
 

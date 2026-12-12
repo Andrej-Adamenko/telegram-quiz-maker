@@ -106,7 +106,7 @@ systemd-analyze verify /etc/systemd/system/telegram-quiz-bot.service
 journalctl -u telegram-quiz-bot.service -n 40 --no-pager
 ```
 
-An active service confirms a running process. Also verify the Telegram workflow: send `/start`, upload a valid JSON file, check its options and correct answer, then open 💡 after voting. If using `telegraph`, check the article, URL substitution, and selectable text. If using an attachment, check its contents in your target Telegram client.
+An active service confirms a running process. To verify the Telegram workflow, send `/start`, upload a valid JSON file and check the options. If the quiz includes `description_photo`, confirm that the image appears inside the poll before voting. After voting, check the correct answer and open 💡. If using `telegraph`, check the article, URL substitution, and selectable text. If using `explanation_document`, check its contents in your target Telegram client.
 
 [FORMAT.md](FORMAT.md) describes authoring and escaping. Description and Explanation always use MarkdownV2; Question and Options are plain text. The bot does not assign fixed purposes to these fields or add its own content. Operational replies should be English while quiz content retains its authored language.
 

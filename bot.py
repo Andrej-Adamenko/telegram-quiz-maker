@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -18,7 +20,11 @@ import uuid
 
 from telegraph_pages import PageError, TelegraphPublisher, validate_page
 
-MAX_JSON_BYTES = 256 * 1024
+MAX_QUIZ_BYTES = 256 * 1024
+MAX_PHOTO_BYTES = 10_000_000
+MAX_BASE64_CHARS = 4 * ((MAX_PHOTO_BYTES + 2) // 3)
+MAX_JSON_BYTES = MAX_QUIZ_BYTES + MAX_BASE64_CHARS
+SIZE_ERROR = "Allow up to 256 KiB of JSON plus Base64 for one photo of up to 10 MB."
 MAX_DOCUMENT_BYTES = 128 * 1024
 PAGE_MARKER = "{{telegraph.url}}"
 PAGE_LINK = re.compile(r"\[([^\[\]\n]+)\]\(\{\{telegraph\.url\}\}\)")
@@ -32,11 +38,13 @@ HELP = (
     "Required: version: 1, question, options, correct_option. "
     "Answer numbers start at 1.\n"
     "Optional: explanation (up to 200 visible characters), description (up to 1024), "
+    "description_photo: {filename, base64} for a PNG or JPEG visible before voting, "
     "telegraph: {title, text} to publish an article, explanation_document: {filename, text} for an attachment. "
     "Place {{telegraph.url}} in any quiz text field to insert the article URL. "
     "In explanation and description, use [Your link label]({{telegraph.url}}) for a labelled link. "
     "These two fields always use Telegram MarkdownV2; no mode setting is needed. "
     "The article will be publicly accessible by URL. "
+    "JSON limit: 256 KiB plus Base64 for one photo of up to 10 MB. "
     "Quiz and article content can be in any language and is not translated. "
     "You choose what each field says. Forward the finished quiz to a channel or Saved Messages."
 )
@@ -89,7 +97,7 @@ def _text(value, name, maximum, *, empty=False):
 
 def render_text(value, name, maximum, *, page_url=None, empty=False):
     """Substitute the URL in fields that Telegram defines as plain text."""
-    _text(value, name, MAX_JSON_BYTES, empty=empty)
+    _text(value, name, MAX_QUIZ_BYTES, empty=empty)
     if re.search(r"\{\{\s*telegraph", value.replace(PAGE_MARKER, "")):
         raise ValidationError(f"{name}: unknown Telegraph placeholder. Use {PAGE_MARKER}.")
     if PAGE_LINK.search(value):
@@ -109,7 +117,7 @@ def rendered_fields(quiz, page_url=None):
         raise ValidationError("Answer options must be distinct.")
     for key, limit in (("explanation", 200), ("description", 1024)):
         if key in quiz:
-            text = _text(quiz[key], key, MAX_JSON_BYTES, empty=True)
+            text = _text(quiz[key], key, MAX_QUIZ_BYTES, empty=True)
             if re.search(r"\{\{\s*telegraph", text.replace(PAGE_MARKER, "")):
                 raise ValidationError(f"{key}: unknown Telegraph placeholder.")
             # MarkdownV2 permits escaping any ASCII punctuation, including in
@@ -122,9 +130,93 @@ def rendered_fields(quiz, page_url=None):
     return values, entities
 
 
+def _png_size(data):
+    """Check the PNG container without decompressing the pixel stream."""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+        return None
+    offset = 8
+    has_pixels = False
+    while offset + 12 <= len(data):
+        length = int.from_bytes(data[offset:offset + 4], "big")
+        kind = data[offset + 4:offset + 8]
+        end = offset + 8 + length
+        if end + 4 > len(data):
+            return None
+        checksum = binascii.crc32(memoryview(data)[offset + 4:end])
+        if checksum != int.from_bytes(data[end:end + 4], "big"):
+            return None
+        if kind == b"IDAT" and length:
+            has_pixels = True
+        if kind == b"IEND":
+            if has_pixels and not length and end + 4 == len(data):
+                return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+            return None
+        offset = end + 4
+    return None
+
+
+def _jpeg_size(data):
+    """Read JPEG frame dimensions, skipping metadata up to the first scan."""
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        return None
+    size = None
+    offset = 2
+    while offset + 4 <= len(data) and data[offset] == 0xff:
+        marker = data[offset + 1]
+        if marker == 0xff:  # Fill byte
+            offset += 1
+            continue
+        length = int.from_bytes(data[offset + 2:offset + 4], "big")
+        end = offset + 2 + length
+        if length < 2 or end > len(data) - 2:
+            return None
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            if length < 11 or length != 8 + 3 * data[offset + 9]:
+                return None
+            height = int.from_bytes(data[offset + 5:offset + 7], "big")
+            width = int.from_bytes(data[offset + 7:offset + 9], "big")
+            size = width, height
+        if marker == 0xda:
+            if length >= 8 and length == 6 + 2 * data[offset + 4] and end < len(data) - 2:
+                return size
+            return None
+        offset = end
+    return None
+
+
+def _photo_upload(photo):
+    if not isinstance(photo, dict) or set(photo) != {"filename", "base64"}:
+        raise ValidationError("description_photo must contain exactly filename and base64.")
+    name = photo["filename"]
+    if (not isinstance(name, str) or len(name) > 80 or ".." in name
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g)", name, re.I | re.ASCII)):
+        raise ValidationError("description_photo.filename: use a simple ASCII .png, .jpg or .jpeg "
+                              "filename without a path, up to 80 characters.")
+    encoded = photo["base64"]
+    if not isinstance(encoded, str) or not encoded or len(encoded) > MAX_BASE64_CHARS:
+        raise ValidationError("description_photo.base64: provide a Base64 string for a photo up to 10 MB.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise ValidationError("description_photo.base64: use standard Base64 without whitespace or a data URL.") from None
+    if len(data) > MAX_PHOTO_BYTES:
+        raise ValidationError("description_photo: maximum 10 MB before Base64 encoding.")
+    if base64.b64encode(data).decode("ascii") != encoded:
+        raise ValidationError("description_photo.base64: use standard Base64 with correct padding.")
+    png = name.lower().endswith(".png")
+    size = _png_size(data) if png else _jpeg_size(data)
+    if not size:
+        raise ValidationError("description_photo: expected a complete PNG or JPEG matching the filename.")
+    width, height = size
+    if not min(size) or width + height > 10000 or max(size) > 20 * min(size):
+        raise ValidationError("description_photo: positive dimensions, width + height up to 10000, "
+                              "aspect ratio at most 20:1.")
+    return name, data, "image/png" if png else "image/jpeg"
+
+
 def parse_quiz(raw: bytes) -> dict:
     if len(raw) > MAX_JSON_BYTES:
-        raise ValidationError("The JSON file must not exceed 256 KiB.")
+        raise ValidationError(SIZE_ERROR)
     try:
         quiz = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_object_pairs,
                           parse_constant=_constant)
@@ -133,11 +225,17 @@ def parse_quiz(raw: bytes) -> dict:
     if not isinstance(quiz, dict):
         raise ValidationError("The JSON root must be one object containing one quiz.")
     allowed = {"version", "question", "options", "correct_option", "explanation",
-               "description", "explanation_document", "telegraph"}
+               "description", "description_photo", "explanation_document", "telegraph"}
     if set(quiz) - allowed:
         raise ValidationError("JSON contains unknown fields. Check the format specification.")
     if type(quiz.get("version")) is not int or quiz["version"] != 1:
         raise ValidationError("Set version to 1.")
+    photo_chars = 0
+    if "description_photo" in quiz:
+        _photo_upload(quiz["description_photo"])
+        photo_chars = len(quiz["description_photo"]["base64"])
+    if len(raw) - photo_chars > MAX_QUIZ_BYTES:
+        raise ValidationError("The JSON excluding the photo's Base64 must not exceed 256 KiB.")
     rendered_fields(quiz)
     options = quiz["options"]
     correct = quiz.get("correct_option")
@@ -186,6 +284,9 @@ def poll_request(quiz: dict, chat_id: int, page_url=None):
             payload[key] = values[key]
     payload.update(entities)
     files = {}
+    if "description_photo" in quiz:
+        payload["media"] = {"type": "photo", "media": "attach://description_photo"}
+        files["description_photo"] = _photo_upload(quiz["description_photo"])
     if "explanation_document" in quiz:
         document = quiz["explanation_document"]
         payload["explanation_media"] = {"type": "document", "media": "attach://explanation_file"}
@@ -249,7 +350,7 @@ class Telegram:
     def download(self, file_id):
         info = self.call("getFile", {"file_id": file_id})
         if info.get("file_size", 0) > MAX_JSON_BYTES:
-            raise ValidationError("The JSON file must not exceed 256 KiB.")
+            raise ValidationError(SIZE_ERROR)
         path = info.get("file_path", "")
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or ".." in path or path.startswith("/"):
             raise NetworkError("Telegram did not return a valid file path.")
@@ -259,7 +360,7 @@ class Telegram:
         except (OSError, urllib.error.URLError):
             raise NetworkError("Could not download the file from Telegram.") from None
         if len(raw) > MAX_JSON_BYTES:
-            raise ValidationError("The JSON file must not exceed 256 KiB.")
+            raise ValidationError(SIZE_ERROR)
         return raw
 
 
@@ -356,7 +457,7 @@ class QuizBot:
             self.tell(chat_id, "A file with the .json extension is required.")
             return
         if document.get("file_size", 0) > MAX_JSON_BYTES:
-            self.tell(chat_id, "The JSON file must not exceed 256 KiB.")
+            self.tell(chat_id, SIZE_ERROR)
             return
         raw = self.api.download(document["file_id"])
         quiz = parse_quiz(raw)
