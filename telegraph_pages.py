@@ -210,6 +210,20 @@ def _page_url(value):
             and bool(re.fullmatch(r"https://telegra\.ph/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+", value)))
 
 
+def _canonical_page_url(value):
+    if not isinstance(value, str):
+        return None
+    if any(c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
+        return None
+    try:
+        # Telegraph may return Unicode in its slug. Encode only non-ASCII
+        # characters so invalid ASCII delimiters and escapes still fail below.
+        url = "".join(c if c.isascii() else urllib.parse.quote(c, safe="") for c in value)
+    except UnicodeError:
+        return None
+    return url if _page_url(url) else None
+
+
 def _rollback(db):
     try:
         db.rollback()
@@ -269,8 +283,8 @@ class TelegraphPublisher:
                 raise _Refused()
             if result.get("ok") is not True or not isinstance(result.get("result"), dict):
                 raise ValueError()
-            url = result["result"].get("url")
-            if not _page_url(url):
+            url = _canonical_page_url(result["result"].get("url"))
+            if url is None:
                 raise ValueError()
             return url
         except (OSError, ValueError, RecursionError, urllib.error.URLError, http.client.HTTPException):
@@ -282,8 +296,9 @@ class TelegraphPublisher:
         try:
             row = self.db.execute("SELECT status, url FROM telegraph_pages WHERE content_hash = ?", (digest,)).fetchone()
             if row:
-                if row[0] == "published" and _page_url(row[1]):
-                    return row[1]
+                url = _canonical_page_url(row[1])
+                if row[0] == "published" and url:
+                    return url
                 raise PageError(_UNCERTAIN)
         except sqlite3.Error:
             raise PageError("Could not check the Telegraph publication log.") from None
@@ -302,8 +317,10 @@ class TelegraphPublisher:
             # Another publisher may have finished between our lookup and claim.
             try:
                 row = self.db.execute("SELECT status, url FROM telegraph_pages WHERE content_hash = ?", (digest,)).fetchone()
-                if row and row[0] == "published" and _page_url(row[1]):
-                    return row[1]
+                if row:
+                    url = _canonical_page_url(row[1])
+                    if row[0] == "published" and url:
+                        return url
             except sqlite3.Error:
                 pass
             raise PageError(_UNCERTAIN)

@@ -173,6 +173,42 @@ class PublishingTests(unittest.TestCase):
         other._opener.open.assert_not_called()
         self.assertEqual(self.opener.open.call_count, 1)
 
+    def test_unicode_publication_url_is_encoded_saved_and_reused(self):
+        raw_url = "https://telegra.ph/Article-\u0456-\u4e2d\u6587-\U0001f370-10-08"
+        encoded_url = "https://telegra.ph/Article-%D1%96-%E4%B8%AD%E6%96%87-%F0%9F%8D%B0-10-08"
+        self.opener.open.return_value = response({"ok": True, "result": {"url": raw_url}})
+        self.assertEqual(self.publisher.publish(page()), encoded_url)
+        self.assertEqual(self.db.execute("SELECT status, url FROM telegraph_pages").fetchone(),
+                         ("published", encoded_url))
+        self.token_file.unlink()
+        self.db.close()
+        self.db = sqlite3.connect(self.database_file)
+        other = pages.TelegraphPublisher(self.token_file, self.db)
+        other._opener = Mock()
+        self.assertEqual(other.publish(page()), encoded_url)
+        other._opener.open.assert_not_called()
+        self.assertEqual(self.opener.open.call_count, 1)
+
+    def test_existing_unicode_cache_url_is_reused_without_network(self):
+        self.publisher.publish(page())
+        self.db.execute("UPDATE telegraph_pages SET url = ?", ("https://telegra.ph/Article-\u0456-10-08",))
+        self.db.commit()
+        self.publisher._token = Mock(side_effect=AssertionError("must not read"))
+        self.opener.open.reset_mock()
+        self.assertEqual(self.publisher.publish(page()), "https://telegra.ph/Article-%D1%96-10-08")
+        self.publisher._token.assert_not_called()
+        self.opener.open.assert_not_called()
+
+    def test_ascii_and_percent_encoded_publication_urls_are_unchanged(self):
+        urls = [self.url, "https://telegra.ph/Article-%d1%96-10-08"]
+        for index, url in enumerate(urls):
+            with self.subTest(url=url):
+                value = page(title=f"Article {index}")
+                self.opener.open.return_value = response({"ok": True, "result": {"url": url}})
+                self.assertEqual(self.publisher.publish(value), url)
+                self.assertEqual(self.publisher.publish(value), url)
+        self.assertEqual(self.opener.open.call_count, len(urls))
+
     def test_canonical_rendered_content_reuses_publication(self):
         self.publisher.publish(page("# Title\r\n\r\nSame"))
         self.assertEqual(self.publisher.publish(page("# Title\n\nSame\n")), self.url)
@@ -273,6 +309,31 @@ class PublishingTests(unittest.TestCase):
                 with self.assertRaises(pages.PageError):
                     self.publisher.publish(value)
                 self.assertEqual(self.opener.open.call_count, calls)
+
+    def test_unicode_url_does_not_hide_invalid_parts_or_controls(self):
+        invalid = [
+            "http://telegra.ph/\u0456", "https://evil.test/\u0456", "https://telegra.ph.evil.test/\u0456",
+            "https://telegra.ph@evil.test/\u0456", "https://user@telegra.ph/\u0456",
+            "https://telegra.ph:443/\u0456", "https://telegra.\u0440h/\u0456", "https://telegra.ph/",
+            "https://telegra.ph/.", "https://telegra.ph/..", "https://telegra.ph/\u0456/child",
+            "https://telegra.ph/\u0456\\child", "https://telegra.ph/\u0456?query", "https://telegra.ph/\u0456#fragment",
+            "https://telegra.ph/\u0456%", "https://telegra.ph/\u0456%D", "https://telegra.ph/\u0456%GG",
+            "https://telegra.ph/\u0456\ud800",
+        ]
+        invalid.extend("https://telegra.ph/\u0456" + c for c in (" ", "\t", "\n", "\r", "\x00", "\x7f",
+                                                               "\x80", "\x9f", "\xa0", "\u2028"))
+        for index, url in enumerate(invalid):
+            with self.subTest(url=url):
+                value = page(title=f"Article {index}")
+                self.opener.open.return_value = response({"ok": True, "result": {"url": url}})
+                with self.assertRaisesRegex(pages.PageError, "outcome is unknown"):
+                    self.publisher.publish(value)
+                calls = self.opener.open.call_count
+                with self.assertRaises(pages.PageError):
+                    self.publisher.publish(value)
+                self.assertEqual(self.opener.open.call_count, calls)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM telegraph_pages WHERE status='pending'").fetchone(),
+                         (len(invalid),))
 
     def test_non_json_and_oversized_response_keep_pending(self):
         for index, raw in enumerate((b"broken " + self.token.encode(), b"x" * (128 * 1024 + 1),

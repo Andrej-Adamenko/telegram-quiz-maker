@@ -85,7 +85,7 @@ The Linux installer uses the narrower configuration in [deploy/bot.env.example](
 
 Keep `STATE_DIR/state.sqlite3` across restarts and updates; deleting it is not a way to recover from a failed request. It records Telegram update processing and caches published Telegraph pages. Repeated delivery of an already claimed update does not create another quiz. If a sending request has an unknown outcome, the bot does not blindly resend it; check the result before submitting the file again. This favors avoiding duplicate publication over guaranteed delivery.
 
-If Telegram rejects formatting after a Telegraph page was published, correcting and resubmitting the same page material reuses the cached URL. An uncertain publication is blocked from automatic repetition until its outcome is checked.
+If Telegram rejects formatting after a Telegraph page was published, correcting and resubmitting the same page material reuses the cached URL. An uncertain publication is blocked from automatic repetition until its outcome is checked. Telegraph URLs containing Unicode path characters are percent-encoded before validation and caching, so multilingual titles do not leave a successful publication blocked.
 
 Run one process per bot token. Long polling requires outbound HTTPS access to Telegram and, when used, Telegraph. No inbound port or custom domain is needed. If the bot already has a webhook, startup stops without removing it.
 

@@ -118,7 +118,11 @@ Deploy an update using the same PowerShell command or manual installer with a ne
 
 If a send or publication has an uncertain outcome, inspect whether it succeeded before resubmitting. The bot avoids automatic duplicate-producing retries.
 
-Logs go to journald. Retention and rotation follow the server's journald configuration; the installer does not change the global policy. `LOG_FILE` is not used by this service.
+For a blocked Telegraph publication, use the existing account's `getPageList` (all pages, following pagination) and `getPage` with `return_content=true` to locate and verify the article. Keep the access token on the server and out of command arguments and logs. Compare the full title, rendered text, formatting, and links; Telegraph may add heading IDs and link `target` attributes. A matching title alone is not sufficient.
+
+Before repairing the cache, make a consistent SQLite backup and ensure no update is being processed. The cache key is the SHA-256 digest of the canonical JSON containing the article title and `validate_page` result, using `telegraph_pages._json`. If the article exists, update only its matching `pending` row to `published` with the verified URL, encoding any raw Unicode path characters as UTF-8 percent escapes. Preserve Telegram update records. The owner can then resend the same JSON and reuse the page. Do not delete the database or alter the authored article to bypass the pending claim. If the article cannot be positively identified, leave the claim blocked until its outcome is resolved.
+
+Logs go to journald. Retention and rotation follow the server's journald configuration. The installer does not change the global policy. `LOG_FILE` is not used by this service.
 
 ```sh
 systemctl is-enabled telegram-quiz-bot.service
