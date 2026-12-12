@@ -32,6 +32,8 @@ Read `.local/DEPLOYMENT.md` if present when working on the owner's deployment. I
 
 Never commit local operational notes, real owner identifiers, deployment endpoints, tokens, SSH keys, populated environment files, runtime databases, or logs. Publish an explicit file list. Do not print or copy token contents into chat. Keep one process per Telegram token and preserve state and credentials across releases.
 
+Repository access must never grant access to the owner's live server or control of the existing bot. Preserve separate private SSH credentials and server-side bot tokens, owner-only quiz creation, and the separation between GitHub publication and production deployment. Keep public examples generic and CI limited to offline checks. Before publishing, check the exact files and commits being published for credentials and private deployment details; `.gitignore` alone is not a sufficient check.
+
 ## Preserve context at every response
 
 At every response, check whether the conversation or work produced new context that must survive a new chat. Save important decisions, constraints, discoveries, unresolved questions, and changes in task status without waiting for a reminder. Keep the appropriate records current during the work and before the final response. If nothing meaningful changed, do not create artificial edits or duplicate records.
