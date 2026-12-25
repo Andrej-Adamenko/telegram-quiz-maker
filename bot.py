@@ -420,6 +420,22 @@ class State:
         self.db.close()
 
 
+def _is_json_document(document):
+    return isinstance(document, dict) and str(document.get("file_name", "")).lower().endswith(".json")
+
+
+def _is_quiz_reply(message, owner_id):
+    original = message.get("reply_to_message")
+    if not isinstance(original, dict):
+        return False
+    poll = original.get("poll")
+    if isinstance(poll, dict) and poll.get("type") == "quiz":
+        return True
+    sender = original.get("from")
+    return (isinstance(sender, dict) and sender.get("id") == owner_id
+            and _is_json_document(original.get("document")))
+
+
 class QuizBot:
     def __init__(self, api, owner_id, state, publisher=None):
         self.api, self.owner_id, self.state = api, owner_id, state
@@ -450,11 +466,13 @@ class QuizBot:
             self.tell(chat_id, HELP)
             return
         document = message.get("document")
-        if not isinstance(document, dict):
-            self.tell(chat_id, "Send your quiz as a .json file. Format: /help")
-            return
-        if not str(document.get("file_name", "")).lower().endswith(".json"):
-            self.tell(chat_id, "A file with the .json extension is required.")
+        if not _is_json_document(document):
+            if _is_quiz_reply(message, self.owner_id):
+                return
+            if isinstance(document, dict):
+                self.tell(chat_id, "A file with the .json extension is required.")
+            else:
+                self.tell(chat_id, "Send your quiz as a .json file. Format: /help")
             return
         if document.get("file_size", 0) > MAX_JSON_BYTES:
             self.tell(chat_id, SIZE_ERROR)

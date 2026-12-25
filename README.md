@@ -12,6 +12,8 @@ The bot uses Python 3.12+ and the standard library only. It does not call a mode
 
 The bot creates an anonymous quiz with one correct answer, no option shuffling, and revoting disabled. It preserves the author's content and adds no fixed instructions or labels. Sending another JSON file creates another quiz; existing quizzes are not edited.
 
+To keep notes in the private chat, reply directly to a quiz poll or to your own `.json` upload. The bot skips the file prompt for these replies, including photos and other attachments. Commands and new `.json` uploads still work as replies.
+
 ## Quick start
 
 From the repository directory, run the offline checks with Python 3.12 or newer:

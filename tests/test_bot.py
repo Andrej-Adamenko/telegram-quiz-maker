@@ -314,6 +314,54 @@ class ProcessingTests(unittest.TestCase):
         self.state = bot.State(self.tmp.name)
         self.quiz_bot = bot.QuizBot(self.api, 123, self.state)
 
+    def test_owner_can_reply_to_quiz_or_source_file_without_a_prompt(self):
+        cases = [
+            ({"poll": {"type": "quiz"}}, {"text": "Review later"}),
+            ({"poll": {"type": "quiz"}}, {"photo": [{"file_id": "picture"}]}),
+            ({"from": {"id": 123}, "document": {"file_name": "Quiz.JSON"}},
+             {"text": "Keep this version"}),
+            (update()["message"], {"document": {"file_name": "notes.txt", "file_id": "notes"}}),
+        ]
+        for i, (target, fields) in enumerate(cases):
+            with self.subTest(case=i):
+                item = update(100 + i)
+                del item["message"]["document"]
+                item["message"].update(reply_to_message=target, **fields)
+                self.quiz_bot.handle(item)
+                self.assertEqual(self.api.calls, [])
+                self.assertEqual(self.state.offset, 101 + i)
+                self.assertEqual(self.state.interrupted(), [])
+
+    def test_other_messages_keep_the_file_prompt(self):
+        targets = [None, {"text": "Previous message"}, {"poll": {"type": "regular"}},
+                   {"from": {"id": 123}, "document": {"file_name": "other.txt"}},
+                   update(owner=456)["message"]]
+        for i, target in enumerate(targets):
+            with self.subTest(case=i):
+                item = update(100 + i)
+                del item["message"]["document"]
+                item["message"]["text"] = "Note"
+                if target is not None:
+                    item["message"]["reply_to_message"] = target
+                self.quiz_bot.handle(item)
+                self.assertEqual(self.api.count("sendMessage"), i + 1)
+                self.assertEqual(self.api.calls[-1][1]["text"], "Send your quiz as a .json file. Format: /help")
+
+    def test_commands_and_new_json_still_work_as_quiz_replies(self):
+        for i, (command, expected) in enumerate([("/start", bot.HELP), ("/help@QuizBot", bot.HELP),
+                                                ("/whoami", "Your Telegram ID: 123")]):
+            with self.subTest(command=command):
+                item = update(100 + i)
+                del item["message"]["document"]
+                item["message"].update(text=command, reply_to_message={"poll": {"type": "quiz"}})
+                self.quiz_bot.handle(item)
+                self.assertEqual(self.api.calls[-1][1]["text"], expected)
+        self.assertEqual(self.api.count("sendMessage"), 3)
+        item = update(103)
+        item["message"]["reply_to_message"] = update()["message"]
+        self.quiz_bot.handle(item)
+        self.assertEqual([call[0] for call in self.api.calls[3:]], ["getFile", "sendPoll"])
+
     def test_only_owner_private_documents_are_downloaded(self):
         cases = []
         cases.append(update(owner=456))
