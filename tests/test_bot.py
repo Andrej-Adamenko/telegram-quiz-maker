@@ -77,6 +77,7 @@ class ValidationTests(unittest.TestCase):
 
     def test_unknown_fields_cannot_redirect_or_change_poll_policy(self):
         for field, value in (("chat_id", "@channel"), ("type", "regular"),
+                             ("reply_parameters", {"message_id": 9}),
                              ("shuffle_options", True), ("unknown", None)):
             with self.subTest(field=field), self.assertRaises(bot.ValidationError):
                 bot.parse_quiz(encoded(dict(minimal(), **{field: value})))
@@ -313,6 +314,47 @@ class ProcessingTests(unittest.TestCase):
         self.state.close()
         self.state = bot.State(self.tmp.name)
         self.quiz_bot = bot.QuizBot(self.api, 123, self.state)
+
+    def test_each_poll_replies_to_its_own_upload_without_copying_private_notes(self):
+        api = bot.Telegram("1:test")
+        api.download = Mock(return_value=encoded(minimal()))
+        api._opener = Mock()
+        handler = bot.QuizBot(api, 123, self.state)
+        for i, upload_id in enumerate((24, 27)):
+            item = update(100 + i)
+            item["message"].update(message_id=upload_id, caption="Private notes",
+                                   reply_to_message={"message_id": 9})
+            api._opener.open.return_value = io.BytesIO(b'{"ok":true,"result":{}}')
+            handler.handle(item)
+            request = api._opener.open.call_args.args[0]
+            self.assertTrue(request.full_url.endswith("/sendPoll"))
+            self.assertEqual(request.get_header("Content-type"), "application/json")
+            expected, _ = bot.poll_request(minimal(), 123)
+            expected["reply_parameters"] = {"message_id": upload_id, "allow_sending_without_reply": False}
+            self.assertEqual(json.loads(request.data), expected)
+        self.assertEqual(api._opener.open.call_count, 2)
+
+    def test_invalid_upload_id_stops_before_download_or_publication(self):
+        self.quiz_bot.publisher = Mock()
+        for i, invalid in enumerate((None, True, "10", 0, -1)):
+            with self.subTest(message_id=invalid):
+                item = update(100 + i)
+                item["message"]["message_id"] = invalid
+                self.quiz_bot.handle(item)
+                self.assertEqual(self.api.count("sendMessage"), i + 1)
+                self.assertIn("Quiz not created", self.api.calls[-1][1]["text"])
+        self.assertEqual(self.api.count("getFile"), 0)
+        self.assertEqual(self.api.count("sendPoll"), 0)
+        self.quiz_bot.publisher.publish.assert_not_called()
+
+    def test_deleted_upload_does_not_trigger_a_standalone_poll(self):
+        self.api.poll_error = bot.TelegramError(400, "Message to be replied to not found")
+        with self.assertLogs(bot.LOG, level="WARNING"):
+            self.quiz_bot.handle(update())
+        self.assertEqual([call[0] for call in self.api.calls], ["getFile", "sendPoll", "sendMessage"])
+        self.assertEqual(self.api.calls[1][1]["reply_parameters"],
+                         {"message_id": 10, "allow_sending_without_reply": False})
+        self.assertIn("not found", self.api.calls[-1][1]["text"])
 
     def test_owner_can_reply_to_quiz_or_source_file_without_a_prompt(self):
         cases = [

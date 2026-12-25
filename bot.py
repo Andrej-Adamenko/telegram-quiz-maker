@@ -477,6 +477,9 @@ class QuizBot:
         if document.get("file_size", 0) > MAX_JSON_BYTES:
             self.tell(chat_id, SIZE_ERROR)
             return
+        upload_id = message.get("message_id")
+        if type(upload_id) is not int or upload_id <= 0:
+            raise ValidationError("Cannot reply to this upload. Send the JSON file again.")
         raw = self.api.download(document["file_id"])
         quiz = parse_quiz(raw)
         page_url = None
@@ -490,6 +493,7 @@ class QuizBot:
             if page_url:
                 raise ValidationError(f"{exc} The article is already published: {page_url}. Fix the quiz field and send the file again; the same article will be reused.") from None
             raise
+        payload["reply_parameters"] = {"message_id": upload_id, "allow_sending_without_reply": False}
         self.api.call("sendPoll", payload, files=files)
 
     def handle(self, update):

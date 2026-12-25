@@ -156,7 +156,7 @@ class PhotoTests(unittest.TestCase):
         api, publisher = Mock(), Mock()
         publisher.publish.return_value = "https://telegra.ph/Test"
         handler = bot.QuizBot(api, 123, Mock(), publisher)
-        update = {"message": {"from": {"id": 123}, "chat": {"id": 123, "type": "private"},
+        update = {"message": {"message_id": 31, "from": {"id": 123}, "chat": {"id": 123, "type": "private"},
                               "document": {"file_name": "quiz.json", "file_id": "test"}}}
         fields = dict(telegraph={"title": "Page", "text": "Notes"}, description="{{telegraph.url}}")
         api.download.return_value = raw_quiz(description_photo=photo(b"invalid"), **fields)
@@ -171,4 +171,14 @@ class PhotoTests(unittest.TestCase):
         publisher.publish.assert_called_once_with(fields["telegraph"])
         api.call.assert_called_once()
         self.assertEqual(api.call.call_args.args[0], "sendPoll")
-        self.assertEqual(api.call.call_args.kwargs["files"]["description_photo"][1], large_png)
+        payload, files = api.call.call_args.args[1], api.call.call_args.kwargs["files"]
+        body, content_type = bot.multipart(payload, files)
+        message = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: {content_type}\r\n\r\n".encode() + body)
+        parts = {part.get_param("name", header="content-disposition"): part for part in message.iter_parts()}
+        self.assertEqual(json.loads(parts["reply_parameters"].get_payload(decode=True)),
+                         {"message_id": 31, "allow_sending_without_reply": False})
+        self.assertEqual(parts["description_photo"].get_payload(decode=True), large_png)
+        self.assertEqual(parts["description"].get_payload(), r"https://telegra\.ph/Test")
+        self.assertEqual(parts["is_anonymous"].get_payload(), "true")
+        self.assertEqual(parts["protect_content"].get_payload(), "false")
